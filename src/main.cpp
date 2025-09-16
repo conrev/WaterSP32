@@ -4,36 +4,183 @@
 
 #include "MPU6050.h"
 
-// ===================== OLED CONFIG =====================
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 #define OLED_RESET -1
 #define OLED_ADDR 0x3C
+
+#define CELL_AIR 0
+#define CELL_WATER 1
+#define CELL_WALL 2
+
+int8_t gravity_x = 0;
+int8_t gravity_y = 0;
+// DISPLAY
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
-// ===================== MPU6050 CONFIG =====================
 MPU6050 mpu(Wire);
 
-// ===================== CELL TYPES =====================
-#define EMPTY 0
-#define WALL 1
-#define WATER 2
+uint8_t ca_grid[SCREEN_WIDTH][SCREEN_HEIGHT];
 
-// ===================== GRID CONFIG =====================
-#define GRID_W 128
-#define GRID_H 64
+// FORWARD DECLARATION
 
-uint8_t gridA[GRID_H][GRID_W];
-uint8_t gridB[GRID_H][GRID_W];
+void initialize_grid();
+void display_grid();
+void render_grid();
+void simulate();
+void update_gravity();
 
-uint8_t (*grid)[GRID_W] = gridA;
-uint8_t (*newGrid)[GRID_W] = gridB;
+template <typename T>
+int8_t sgn(T val) {
+  return (T(0) < val) - (val < T(0));
+}
 
-// Gravity vector (float, normalized)
-float gx = 0.0f;
-float gy = 1.0f;
+void initialize_grid() {
+  memset(ca_grid, 0, sizeof(ca_grid));
+  for (size_t i = 0; i < SCREEN_WIDTH; i++) {
+    ca_grid[i][0] = CELL_WALL;
+    ca_grid[i][SCREEN_HEIGHT - 1] = CELL_WALL;
+  }
+  for (size_t i = 0; i < SCREEN_HEIGHT; i++) {
+    ca_grid[0][i] = CELL_WALL;
+    ca_grid[SCREEN_WIDTH - 1][i] = CELL_WALL;
+  }
 
-// ===================== SETUP =====================
+  for (size_t i = 20; i < 50; i++) {
+    for (size_t j = 5; j < 30; j++) {
+      ca_grid[i][j] = CELL_WATER;
+    }
+  }
+}
+
+void render_grid() {
+  display.clearDisplay();
+
+  for (size_t i = 0; i < SCREEN_WIDTH; i++) {
+    for (size_t j = 0; j < SCREEN_HEIGHT; j++) {
+      if (ca_grid[i][j] != CELL_AIR) {
+        display.drawPixel(i, j, SSD1306_WHITE);
+      }
+    }
+  }
+
+  display.display();
+}
+
+void simulate() {
+  int i_start, i_end, i_step;
+  int j_start, j_end, j_step;
+
+  // X iteration
+  if (gravity_x > 0) {  // moving right
+    i_start = SCREEN_WIDTH - 2;
+    i_end = 0;
+    i_step = -1;
+  } else {  // moving left or no x
+    i_start = 1;
+    i_end = SCREEN_WIDTH - 1;
+    i_step = 1;
+  }
+
+  // Y iteration
+  if (gravity_y > 0) {  // moving down
+    j_start = SCREEN_HEIGHT - 2;
+    j_end = 0;
+    j_step = -1;
+  } else {  // moving up or no y
+    j_start = 1;
+    j_end = SCREEN_HEIGHT - 1;
+    j_step = 1;
+  }
+  for (int i = i_start; i != i_end; i += i_step) {
+    for (int j = j_start; j != j_end; j += j_step) {
+      if (ca_grid[i][j] == CELL_WATER) {
+        int gx = gravity_x;
+        int gy = gravity_y;
+
+        // 1. Primary direction
+        int nx = i + gx;
+        int ny = j + gy;
+
+        if (nx >= 0 && nx < SCREEN_WIDTH && ny >= 0 && ny < SCREEN_HEIGHT &&
+            ca_grid[nx][ny] == CELL_AIR) {
+          ca_grid[i][j] = CELL_AIR;
+          ca_grid[nx][ny] = CELL_WATER;
+          continue;
+        }
+
+        // 2. Side spill directions
+        // Find perpendicular vectors to (gx,gy)
+        // Example: if gx,gy=(0,1) -> sides = (-1,1), (1,1)
+        int sx1 = (gy != 0) ? 1 : 0;
+        int sy1 = (gx != 0) ? 1 : 0;
+        int sx2 = -sx1;
+        int sy2 = -sy1;
+
+        // Two options
+        int nx1 = i + gx + sx1;
+        int ny1 = j + gy + sy1;
+        int nx2 = i + gx + sx2;
+        int ny2 = j + gy + sy2;
+
+        // Randomize which side to try first
+        if (random(0, 2) == 0) {
+          if (nx1 >= 0 && nx1 < SCREEN_WIDTH && ny1 >= 0 &&
+              ny1 < SCREEN_HEIGHT && ca_grid[nx1][ny1] == CELL_AIR) {
+            ca_grid[i][j] = CELL_AIR;
+            ca_grid[nx1][ny1] = CELL_WATER;
+            continue;
+          }
+          if (nx2 >= 0 && nx2 < SCREEN_WIDTH && ny2 >= 0 &&
+              ny2 < SCREEN_HEIGHT && ca_grid[nx2][ny2] == CELL_AIR) {
+            ca_grid[i][j] = CELL_AIR;
+            ca_grid[nx2][ny2] = CELL_WATER;
+            continue;
+          }
+        } else {
+          if (nx2 >= 0 && nx2 < SCREEN_WIDTH && ny2 >= 0 &&
+              ny2 < SCREEN_HEIGHT && ca_grid[nx2][ny2] == CELL_AIR) {
+            ca_grid[i][j] = CELL_AIR;
+            ca_grid[nx2][ny2] = CELL_WATER;
+            continue;
+          }
+          if (nx1 >= 0 && nx1 < SCREEN_WIDTH && ny1 >= 0 &&
+              ny1 < SCREEN_HEIGHT && ca_grid[nx1][ny1] == CELL_AIR) {
+            ca_grid[i][j] = CELL_AIR;
+            ca_grid[nx1][ny1] = CELL_WATER;
+            continue;
+          }
+        }
+      }
+    }
+  }
+}
+
+void update_gravity() {
+  // change gravity direction based on orientation from MPU6050
+  mpu.update();
+
+  float roll = mpu.getAngleX();   // rotation around X
+  float pitch = mpu.getAngleY();  // rotation around Y
+  float rollRad = roll * DEG_TO_RAD;
+  float pitchRad = pitch * DEG_TO_RAD;
+  float gx = -cos(pitchRad) * sin(rollRad);
+  float gy = sin(pitchRad);
+
+  if (abs(gx) >= 0.15) gravity_x = 1 * sgn(gx);
+  if (abs(gy) >= 0.15) gravity_y = 1 * sgn(gy);
+  // if (abs(gy) > abs(gx)) {
+  //   gravity_y = 1 * sgn(gy);
+  //   gravity_x = 0;
+  // } else if (abs(gx) > abs(gy)) {
+  //   gravity_x = 1 * sgn(gx);
+  //   gravity_y = 0;
+  // } else {
+  //   gravity_x = 0;
+  //   gravity_y = 0;
+  // }
+}
+// SETUP
 void setup() {
   Serial.begin(115200);
   Wire.begin();
@@ -43,137 +190,21 @@ void setup() {
     Serial.println("SSD1306 init failed");
     for (;;);
   }
-  display.clearDisplay();
-  display.display();
 
   // MPU init
   if (mpu.begin() != 0) Serial.println("MPU6050 init failed");
   mpu.calcOffsets();
 
-  // Init grids
-  memset(gridA, 0, sizeof(gridA));
-  memset(gridB, 0, sizeof(gridB));
+  // Grid init
+  initialize_grid();
 
-  // Make border walls
-  for (int x = 0; x < GRID_W; x++) {
-    grid[0][x] = WALL;
-    grid[GRID_H - 1][x] = WALL;
-  }
-  for (int y = 0; y < GRID_H; y++) {
-    grid[y][0] = WALL;
-    grid[y][GRID_W - 1] = WALL;
-  }
-
-  // Fill some initial water inside (example: rectangle)
-  for (int y = 10; y < 44; y++) {
-    for (int x = 10; x < 100; x++) {
-      grid[y][x] = WATER;
-    }
-  }
-}
-
-// ===================== UPDATE GRAVITY =====================
-void updateGravity() {
-  mpu.update();
-  float ax = mpu.getAccX();
-  float ay = mpu.getAccY();
-
-  // Normalize vector (ax, ay)
-  float len = sqrt(ax * ax + ay * ay);
-  if (len > 0.2) {  // ignore tiny noise
-    gx = ax / len;
-    gy = ay / len;
-  } else {
-    gx = 0;
-    gy = 1;  // default down
-  }
-}
-
-// ===================== UPDATE GRID =====================
-void updateGrid() {
-  // Copy walls into new grid
-  memset(newGrid, 0, sizeof(gridA));
-  for (int x = 0; x < GRID_W; x++) {
-    newGrid[0][x] = WALL;
-    newGrid[GRID_H - 1][x] = WALL;
-  }
-  for (int y = 0; y < GRID_H; y++) {
-    newGrid[y][0] = WALL;
-    newGrid[y][GRID_W - 1] = WALL;
-  }
-
-  // Move water
-  for (int y = 1; y < GRID_H - 1; y++) {
-    for (int x = 1; x < GRID_W - 1; x++) {
-      if (grid[y][x] == WATER) {
-        int nx = round(x + gx);
-        int ny = round(y + gy);
-
-        // Clamp inside walls
-        if (nx < 1) nx = 1;
-        if (nx >= GRID_W - 1) nx = GRID_W - 2;
-        if (ny < 1) ny = 1;
-        if (ny >= GRID_H - 1) ny = GRID_H - 2;
-
-        if (grid[ny][nx] == EMPTY && newGrid[ny][nx] == EMPTY) {
-          // Move to target
-          newGrid[ny][nx] = WATER;
-        } else {
-          // Try sideways (perpendicular to gravity)
-          int sx = -round(gy);
-          int sy = round(gx);
-
-          int nx1 = x + sx;
-          int ny1 = y + sy;
-          int nx2 = x - sx;
-          int ny2 = y - sy;
-
-          bool moved = false;
-          if (nx1 > 0 && nx1 < GRID_W - 1 && ny1 > 0 && ny1 < GRID_H - 1 &&
-              grid[ny1][nx1] == EMPTY && newGrid[ny1][nx1] == EMPTY) {
-            newGrid[ny1][nx1] = WATER;
-            moved = true;
-          } else if (nx2 > 0 && nx2 < GRID_W - 1 && ny2 > 0 &&
-                     ny2 < GRID_H - 1 && grid[ny2][nx2] == EMPTY &&
-                     newGrid[ny2][nx2] == EMPTY) {
-            newGrid[ny2][nx2] = WATER;
-            moved = true;
-          }
-
-          if (!moved) {
-            // Stay in place
-            newGrid[y][x] = WATER;
-          }
-        }
-      }
-    }
-  }
-
-  // Swap buffers
-  uint8_t (*tmp)[GRID_W] = grid;
-  grid = newGrid;
-  newGrid = tmp;
-}
-
-// ===================== DRAW =====================
-void drawGrid() {
   display.clearDisplay();
-  for (int y = 0; y < GRID_H; y++) {
-    for (int x = 0; x < GRID_W; x++) {
-      if (grid[y][x] == WALL) {
-        display.drawPixel(x, y, SSD1306_WHITE);  // walls = solid
-      } else if (grid[y][x] == WATER) {
-        display.drawPixel(x, y,
-                          SSD1306_WHITE);  // water = also white (could invert)
-      }
-    }
-  }
   display.display();
 }
 
-// ===================== MAIN LOOP =====================
+// MAIN LOOP
 void loop() {
-  updateGravity();
-  updateGrid();
-  drawGrid();
+  update_gravity();
+  simulate();
+  render_grid();
 }
